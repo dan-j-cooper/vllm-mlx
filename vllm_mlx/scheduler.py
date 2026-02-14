@@ -937,7 +937,7 @@ def _install_mtp(
 
     mode_str = "optimistic (no verify)" if optimistic else "always-advance"
     logger.info(
-        f"[MTP] installed with num_draft_tokens={num_draft_tokens}, " f"{mode_str} mode"
+        f"[MTP] installed with num_draft_tokens={num_draft_tokens}, {mode_str} mode"
     )
 
 
@@ -2231,10 +2231,26 @@ class Scheduler:
         # Clear finished tracking for next step
         old_finished = self.finished_req_ids
         self.finished_req_ids = set()
+        # Adaptive interval: scale inversely with concurrency to prevent
+        # Metal resource handle exhaustion under high-concurrency workloads.
+        active_seqs = len(self.running)
+        effective_interval = max(
+            8, self._clear_cache_interval // max(1, active_seqs // 8)
+        )
 
         # Periodically clear Metal cache to prevent memory accumulation
         self._step_count += 1
-        if self._step_count % self._clear_cache_interval == 0:
+        if self._step_count % effective_interval == 0:
+            # Evaluate batch.tokens to collapse lazy concatenation chains.
+            # Without this, each sequence accumulates one lazy graph node per
+            # generation step, eventually exhausting Metal resource handles.
+            if (
+                self.batch_generator is not None
+                and self.batch_generator.active_batch is not None
+            ):
+                tokens = self.batch_generator.active_batch.tokens
+                if tokens:
+                    mx.eval(*tokens)
             mx.clear_cache()
 
         # Periodically log memory stats for monitoring
