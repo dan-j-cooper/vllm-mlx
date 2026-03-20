@@ -5,11 +5,15 @@ Tokenizer utilities with fallback support for non-standard tokenizers.
 Some models (e.g., Nemotron) use non-standard tokenizer configurations
 that transformers doesn't recognize. This module provides fallback loading
 directly from tokenizer.json.
+
+Also provides a unified apply_chat_template() helper used by all engines
+to apply Jinja chat templates with consistent kwarg fallback handling.
 """
 
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 from .chat_templates import DEFAULT_CHATML_TEMPLATE, NEMOTRON_CHAT_TEMPLATE
 
@@ -76,8 +80,9 @@ def _load_with_tokenizer_fallback(model_name: str):
 
         model_path = Path(snapshot_download(model_name))
 
-    # Load model
-    model, _ = load_model(model_path)
+    # Load model with strict=False to allow extra quantization parameters
+    # from models like NVIDIA-Nemotron that use NVFP4 quantization
+    model, _ = load_model(model_path, strict=False)
 
     # Try to load tokenizer from tokenizer.json directly
     tokenizer_json = model_path / "tokenizer.json"
@@ -128,3 +133,62 @@ def _load_with_tokenizer_fallback(model_name: str):
         return model, tokenizer
     else:
         raise ValueError(f"No tokenizer.json found in {model_path}")
+
+
+def apply_chat_template(
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict] | None = None,
+    enable_thinking: bool | None = None,
+) -> str:
+    """
+    Apply a chat template to messages using the tokenizer.
+
+    Single entry point for all engines. Handles kwarg compatibility by
+    progressively removing unsupported optional kwargs (enable_thinking,
+    then tools) on TypeError. Non-TypeError exceptions propagate with
+    context about the template source.
+
+    Args:
+        tokenizer: Tokenizer or processor with apply_chat_template method
+        messages: List of chat messages
+        tools: Optional tool definitions for function calling
+        enable_thinking: Optional thinking mode flag (model-specific)
+
+    Returns:
+        Formatted prompt string
+
+    Raises:
+        TypeError: If apply_chat_template fails even with minimal kwargs
+        Exception: Any non-TypeError from the template (e.g. Jinja errors)
+    """
+    if not hasattr(tokenizer, "apply_chat_template"):
+        prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
+        return prompt + "\nassistant:"
+
+    kwargs: dict[str, Any] = {
+        "tokenize": False,
+        "add_generation_prompt": True,
+    }
+    if enable_thinking is not None:
+        kwargs["enable_thinking"] = enable_thinking
+    if tools:
+        kwargs["tools"] = tools
+
+    # Optional kwargs to drop on TypeError, in order (least important first)
+    optional_keys = [k for k in ["enable_thinking", "tools"] if k in kwargs]
+
+    while True:
+        try:
+            return tokenizer.apply_chat_template(messages, **kwargs)
+        except TypeError as e:
+            if not optional_keys:
+                raise
+            dropped = optional_keys.pop(0)
+            kwargs.pop(dropped, None)
+            logger.warning(
+                "apply_chat_template does not support %r, retrying without it: %s",
+                dropped,
+                e,
+            )

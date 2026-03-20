@@ -17,6 +17,7 @@ from typing import Any
 
 from ..api.tool_calling import convert_tools_for_template
 from ..api.utils import clean_output_text, extract_multimodal_content, is_mllm_model
+from ..utils.tokenizer import apply_chat_template
 from .base import BaseEngine, GenerationOutput
 
 logger = logging.getLogger(__name__)
@@ -338,55 +339,26 @@ class BatchedEngine(BaseEngine):
     ) -> str:
         """Apply chat template to messages.
 
-        Uses the processor's (or tokenizer's) apply_chat_template with the
-        full message list so that system prompts and conversation history
-        are preserved. The previous implementation extracted only the last
-        user message text via mlx_vlm.prompt_utils.apply_chat_template,
-        which dropped system prompts and all prior turns.
+        Selects the processor (MLLM) or tokenizer (LLM) and delegates
+        to the unified apply_chat_template helper for kwarg handling.
         """
-        # Choose the best template applicator.
         # For MLLM models, the processor handles special vision tokens.
         # For text-only models, the tokenizer is sufficient.
-        template_applicator = None
         if (
             self._is_mllm
             and self._processor
             and hasattr(self._processor, "apply_chat_template")
         ):
-            template_applicator = self._processor
-        elif hasattr(self.tokenizer, "apply_chat_template"):
-            template_applicator = self.tokenizer
-
-        if template_applicator is not None:
-            # Convert OpenAI image_url content parts to HuggingFace format
-            # so the processor can insert the correct vision placeholder tokens.
-            if self._is_mllm and num_images > 0:
-                messages = self._prepare_mllm_messages(messages)
-
-            template_kwargs = {
-                "tokenize": False,
-                "add_generation_prompt": True,
-            }
-            if tools:
-                template_kwargs["tools"] = tools
-
-            try:
-                return template_applicator.apply_chat_template(
-                    messages, **template_kwargs
-                )
-            except TypeError as e:
-                # Some templates don't accept 'tools'; retry without them.
-                logger.debug(f"Chat template TypeError, retrying without extras: {e}")
-                for key in ["tools"]:
-                    if key in template_kwargs:
-                        del template_kwargs[key]
-                return template_applicator.apply_chat_template(
-                    messages, **template_kwargs
-                )
+            tokenizer_or_processor = self._processor
         else:
-            # Fallback for models without apply_chat_template
-            prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
-            return prompt + "\nassistant:"
+            tokenizer_or_processor = self.tokenizer
+
+        # Convert OpenAI image_url content parts to HuggingFace format
+        # so the processor can insert the correct vision placeholder tokens.
+        if self._is_mllm and num_images > 0:
+            messages = self._prepare_mllm_messages(messages)
+
+        return apply_chat_template(tokenizer_or_processor, messages, tools=tools)
 
     @staticmethod
     def _prepare_mllm_messages(

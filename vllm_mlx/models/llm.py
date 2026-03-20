@@ -10,6 +10,8 @@ import logging
 from dataclasses import dataclass
 from typing import Iterator
 
+from ..utils.tokenizer import apply_chat_template as _apply_chat_template
+
 logger = logging.getLogger(__name__)
 
 
@@ -265,33 +267,11 @@ class MLXLanguageModel:
             self.load()
 
         # Apply chat template
-        if hasattr(self.tokenizer, "apply_chat_template"):
-            # Build kwargs for apply_chat_template
-            template_kwargs = {
-                "tokenize": False,
-                "add_generation_prompt": True,
-            }
-
-            # Add tools if provided and supported
-            if tools:
-                template_kwargs["tools"] = tools
-
-            try:
-                prompt = self.tokenizer.apply_chat_template(
-                    messages,
-                    **template_kwargs,
-                )
-            except TypeError:
-                # Tokenizer doesn't support tools parameter
-                del template_kwargs["tools"]
-                prompt = self.tokenizer.apply_chat_template(
-                    messages,
-                    **template_kwargs,
-                )
-        else:
-            # Fallback: simple concatenation
-            prompt = "\n".join(f"{msg['role']}: {msg['content']}" for msg in messages)
-            prompt += "\nassistant:"
+        prompt = _apply_chat_template(
+            self.tokenizer,
+            messages,
+            tools=tools,
+        )
 
         return self.generate(
             prompt=prompt,

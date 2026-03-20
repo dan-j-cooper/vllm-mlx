@@ -13,6 +13,7 @@ from typing import Any
 
 from ..api.tool_calling import convert_tools_for_template
 from ..api.utils import clean_output_text, is_mllm_model
+from ..utils.tokenizer import apply_chat_template
 from .base import BaseEngine, GenerationOutput
 
 logger = logging.getLogger(__name__)
@@ -378,30 +379,11 @@ class SimpleEngine(BaseEngine):
             return
 
         # For LLM, apply chat template and stream
-        tokenizer = self._model.tokenizer
-        if hasattr(tokenizer, "apply_chat_template"):
-            # Disable thinking mode for coder models since it interferes
-            # with tool call parsing (tags leak as raw text).
-            enable_thinking = "coder" not in self._model_name.lower()
-            template_kwargs = {
-                "tokenize": False,
-                "add_generation_prompt": True,
-                "enable_thinking": enable_thinking,
-            }
-            if template_tools:
-                template_kwargs["tools"] = template_tools
-
-            try:
-                prompt = tokenizer.apply_chat_template(messages, **template_kwargs)
-            except TypeError:
-                # Some templates don't support all kwargs
-                for key in ["tools", "enable_thinking"]:
-                    if key in template_kwargs:
-                        del template_kwargs[key]
-                prompt = tokenizer.apply_chat_template(messages, **template_kwargs)
-        else:
-            prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
-            prompt += "\nassistant:"
+        prompt = apply_chat_template(
+            self._model.tokenizer,
+            messages,
+            tools=template_tools,
+        )
 
         # Stream generate
         async for output in self.stream_generate(

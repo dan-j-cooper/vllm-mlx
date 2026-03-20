@@ -211,6 +211,13 @@ async def lifespan(app: FastAPI):
     if _engine is not None and hasattr(_engine, "_loaded") and not _engine._loaded:
         await _engine.start()
 
+    # Apply chat template override after engine start (tokenizer now available)
+    chat_template_path = os.environ.get("VLLM_MLX_CHAT_TEMPLATE")
+    if chat_template_path and _engine is not None and _engine.tokenizer is not None:
+        with open(chat_template_path) as f:
+            _engine.tokenizer.chat_template = f.read()
+        logger.info(f"Chat template overridden from: {chat_template_path}")
+
     # Load persisted cache from disk (AFTER engine start — AsyncEngineCore must exist)
     if _engine is not None and hasattr(_engine, "load_cache_from_disk"):
         _load_prefix_cache_from_disk()
@@ -2219,6 +2226,12 @@ Examples:
         default=None,
         help="Default top_p for generation when not specified in request",
     )
+    parser.add_argument(
+        "--chat-template",
+        type=str,
+        default=None,
+        help="Path to a Jinja2 chat template file to override the model's default",
+    )
 
     args = parser.parse_args()
 
@@ -2277,6 +2290,10 @@ Examples:
         max_tokens=args.max_tokens,
         force_mllm=args.mllm,
     )
+
+    # Store chat template path for lifespan to apply after engine start
+    if args.chat_template:
+        os.environ["VLLM_MLX_CHAT_TEMPLATE"] = args.chat_template
 
     # Start server
     uvicorn.run(app, host=args.host, port=args.port)
